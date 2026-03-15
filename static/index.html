@@ -74,9 +74,19 @@
   .footer { padding: 16px 24px; text-align: center; font-size: 11px; color: var(--text-secondary); font-family: 'DM Mono', monospace; border-top: 1px solid var(--border); background: var(--card); }
   @keyframes drawCheck { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
   .anim-check { stroke-dasharray: 24; stroke-dashoffset: 24; animation: drawCheck 0.4s ease 0.2s forwards; }
+  .update-banner { display: none; padding: 10px 24px; background: var(--blue-bg); border-bottom: 1px solid var(--blue-border); font-size: 13px; color: #003D99; align-items: center; justify-content: space-between; gap: 12px; animation: cardIn 0.3s ease; }
+  .update-banner.visible { display: flex; }
+  .update-banner .update-msg { flex: 1; font-weight: 500; }
+  .update-btn { padding: 6px 14px; border: 1px solid #003D99; border-radius: 8px; background: white; color: #003D99; font-size: 12px; font-weight: 600; font-family: 'DM Sans', sans-serif; cursor: pointer; transition: all 0.15s ease; white-space: nowrap; }
+  .update-btn:hover { background: #003D99; color: white; }
+  .update-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>
 </head>
 <body>
+<div id="update-banner" class="update-banner">
+  <span class="update-msg" id="update-msg">A new version is available.</span>
+  <button class="update-btn" id="update-btn" onclick="applyUpdate()">Update Now</button>
+</div>
 <div class="header">
   <div class="logo">
     <div class="logo-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"/><circle cx="12" cy="12" r="2"/></svg></div>
@@ -664,6 +674,67 @@ function refreshScreen() {
     default: break;
   }
 }
+
+// ── OTA UPDATE ──
+
+var updateAvailable = false;
+var wasOnline = false;
+
+function checkForUpdate() {
+  fetch(API + "/update/check")
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (d.available) {
+        updateAvailable = true;
+        var msg = "Update available (" + d.current + " \u2192 " + d.latest + ")";
+        document.getElementById("update-msg").textContent = msg;
+        document.getElementById("update-banner").classList.add("visible");
+      } else {
+        updateAvailable = false;
+        document.getElementById("update-banner").classList.remove("visible");
+      }
+    })
+    .catch(function() {});
+}
+
+function applyUpdate() {
+  var btn = document.getElementById("update-btn");
+  btn.textContent = "Updating\u2026";
+  btn.disabled = true;
+  document.getElementById("update-msg").textContent = "Downloading and installing update\u2026";
+
+  fetch(API + "/update/apply", { method: "POST" })
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (d.success) {
+        document.getElementById("update-msg").textContent = "Updated! Restarting server\u2026";
+        btn.textContent = "Done";
+        setTimeout(function() { window.location.reload(); }, 4000);
+      } else {
+        document.getElementById("update-msg").textContent = "Update failed: " + (d.error || "Unknown error");
+        btn.textContent = "Retry";
+        btn.disabled = false;
+      }
+    })
+    .catch(function() {
+      document.getElementById("update-msg").textContent = "Update failed. Check your connection.";
+      btn.textContent = "Retry";
+      btn.disabled = false;
+    });
+}
+
+function checkOnlineAndUpdate() {
+  if (navigator.onLine && !wasOnline) {
+    wasOnline = true;
+    checkForUpdate();
+  } else if (!navigator.onLine) {
+    wasOnline = false;
+  }
+}
+
+window.addEventListener("online", function() { wasOnline = false; checkOnlineAndUpdate(); });
+checkOnlineAndUpdate();
+setInterval(checkOnlineAndUpdate, 60000);
 
 checkConnection();
 setInterval(checkConnection, 5000);

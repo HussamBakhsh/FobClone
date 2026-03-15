@@ -9,7 +9,9 @@ import json
 import glob
 import time
 import os
+import sys
 import shutil
+import threading
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
@@ -23,6 +25,7 @@ PM3_CLIENT_PATH = os.path.expanduser("~/proxmark3/client/proxmark3")
 PM3_PORT = None
 COMMAND_TIMEOUT = 30
 SETTLE_DELAY = 1.5  # seconds to wait between PM3 commands for RF field settling
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ============================================================
 # APP SETUP
@@ -910,6 +913,61 @@ def force_sync():
         "success": True,
         "synced": synced,
     })
+
+
+# ============================================================
+# OTA UPDATE
+# ============================================================
+
+def git_run(args):
+    try:
+        result = subprocess.run(
+            ["git"] + args,
+            capture_output=True, text=True, timeout=30,
+            cwd=APP_DIR,
+        )
+        return result.stdout.strip(), result.returncode
+    except Exception as e:
+        return str(e), 1
+
+
+@app.route("/api/update/check", methods=["GET"])
+def update_check():
+    _, rc = git_run(["fetch", "origin", "main"])
+    if rc != 0:
+        return jsonify({"available": False, "error": "Could not reach update server."})
+
+    local, _ = git_run(["rev-parse", "HEAD"])
+    remote, _ = git_run(["rev-parse", "origin/main"])
+
+    if not local or not remote:
+        return jsonify({"available": False, "error": "Could not determine version."})
+
+    if local != remote:
+        log, _ = git_run(["log", "--oneline", "HEAD..origin/main"])
+        return jsonify({
+            "available": True,
+            "current": local[:7],
+            "latest": remote[:7],
+            "changes": log,
+        })
+
+    return jsonify({"available": False, "current": local[:7]})
+
+
+@app.route("/api/update/apply", methods=["POST"])
+def update_apply():
+    output, rc = git_run(["pull", "origin", "main"])
+    if rc != 0:
+        return jsonify({"success": False, "error": "Update failed: " + output})
+
+    def restart():
+        time.sleep(1)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    threading.Thread(target=restart, daemon=True).start()
+
+    return jsonify({"success": True, "message": "Update applied. Restarting..."})
 
 
 # ============================================================
