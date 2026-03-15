@@ -18,7 +18,7 @@ try:
 except ImportError:
     HAS_REQUESTS = False
 
-from config import SUPABASE_URL, SUPABASE_KEY, STORE_ID
+from config import SUPABASE_URL, SUPABASE_KEY, STORE_ID, STORE_NAME, STORE_CITY
 
 # ============================================================
 # PATHS
@@ -193,6 +193,8 @@ def register_device():
     return _supabase_upsert("devices", {
         "id": DEVICE_ID,
         "store_id": STORE_ID,
+        "store_name": STORE_NAME,
+        "store_city": STORE_CITY,
         "last_seen": datetime.now(timezone.utc).isoformat(),
     })
 

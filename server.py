@@ -662,6 +662,10 @@ def check_presence():
 
 @app.route("/api/clone", methods=["POST"])
 def clone_fob():
+    blocked = license_guard()
+    if blocked:
+        return blocked
+
     body = request.get_json()
     if not body:
         return jsonify({
@@ -694,12 +698,14 @@ def clone_fob():
 
         restore_result = mifare_restore(uid, dump_path)
         if not restore_result["success"]:
+            log_event("mifare_classic", "MIFARE Classic", False, restore_result["error"])
             return jsonify({
                 "success": False,
                 "error": restore_result["error"],
                 "step": "clone",
             })
 
+        log_event("mifare_classic", "MIFARE Classic", True)
         return jsonify({
             "success": True,
             "verified": False,
@@ -751,6 +757,10 @@ def clone_fob():
                 if verify_fob:
                     verified = True
 
+            tag_type = body.get("fob", {}).get("type", "lf")
+            tag_name = body.get("fob", {}).get("name", "LF Tag")
+            log_event(tag_type, tag_name, True)
+
             return jsonify({
                 "success": True,
                 "verified": verified,
@@ -759,6 +769,10 @@ def clone_fob():
             })
         else:
             last_error = clone_status.get("error", "Write failed")
+
+    tag_type = body.get("fob", {}).get("type", "lf")
+    tag_name = body.get("fob", {}).get("name", "LF Tag")
+    log_event(tag_type, tag_name, False, last_error)
 
     return jsonify({
         "success": False,
@@ -770,6 +784,10 @@ def clone_fob():
 @app.route("/api/mifare/dump", methods=["POST"])
 def mifare_dump_endpoint():
     """Dump all sectors of the MIFARE Classic card currently on the reader."""
+    blocked = license_guard()
+    if blocked:
+        return blocked
+
     body = request.get_json()
     uid = body.get("uid") if body else None
 
@@ -867,6 +885,34 @@ def wipe_blank():
 
 
 # ============================================================
+# LICENSING ENDPOINTS
+# ============================================================
+
+@app.route("/api/license", methods=["GET"])
+def license_status():
+    """Check license status and get copy stats."""
+    result = check_license()
+    stats = get_local_stats()
+    return jsonify({
+        "licensed": result["licensed"],
+        "reason": result["reason"],
+        "device_id": DEVICE_ID,
+        "store_id": STORE_ID,
+        "stats": stats,
+    })
+
+
+@app.route("/api/sync", methods=["POST"])
+def force_sync():
+    """Force sync local events to Supabase."""
+    synced = sync_events()
+    return jsonify({
+        "success": True,
+        "synced": synced,
+    })
+
+
+# ============================================================
 # MAIN
 # ============================================================
 
@@ -883,6 +929,12 @@ if __name__ == "__main__":
 
     print("  PM3 client: " + PM3_CLIENT_PATH)
     print("  Dump directory: " + DUMP_DIR)
+    print("  Device ID: " + DEVICE_ID)
+    print("  Store ID: " + STORE_ID)
+
+    lic = check_license()
+    print("  License: " + ("ACTIVE" if lic["licensed"] else "BLOCKED") + " - " + lic["reason"])
+
     print("  Starting server at http://localhost:5001")
     print("=" * 55 + "\n")
 
