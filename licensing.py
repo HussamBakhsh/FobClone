@@ -98,6 +98,11 @@ def log_event(tag_type, tag_name, success, error_message=None):
     conn.close()
 
     # Try to sync in the background (non-blocking best-effort)
+    import threading
+    threading.Thread(target=_try_sync, daemon=True).start()
+
+
+def _try_sync():
     try:
         sync_events()
     except Exception:

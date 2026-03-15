@@ -3,3 +3,5 @@ __pycache__/
 .env
 config.py
 *.db
+proxmark3
+.DS_Store
