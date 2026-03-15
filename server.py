@@ -1,0 +1,889 @@
+"""
+FobClone Backend - Proxmark3 REST API wrapper
+Supports LF (125 kHz) and MIFARE Classic (13.56 MHz)
+"""
+
+import subprocess
+import re
+import json
+import glob
+import time
+import os
+import shutil
+from flask import Flask, jsonify, request, send_from_directory
+from flask_cors import CORS
+
+from licensing import check_license, log_event, sync_events, get_local_stats, DEVICE_ID, STORE_ID
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+PM3_CLIENT_PATH = os.path.expanduser("~/proxmark3/client/proxmark3")
+PM3_PORT = None
+COMMAND_TIMEOUT = 30
+SETTLE_DELAY = 1.5  # seconds to wait between PM3 commands for RF field settling
+
+# ============================================================
+# APP SETUP
+# ============================================================
+
+app = Flask(__name__, static_folder="static")
+CORS(app)
+
+
+def license_guard():
+    """Returns an error response if device is not licensed, or None if OK."""
+    result = check_license()
+    if not result["licensed"]:
+        return jsonify({
+            "success": False,
+            "error": result["reason"],
+            "licensed": False,
+            "step": "license",
+        }), 403
+    return None
+
+
+def find_pm3_port():
+    if PM3_PORT:
+        return PM3_PORT
+    ports = glob.glob("/dev/tty.usbmodem*")
+    if ports:
+        return ports[0]
+    ports = glob.glob("/dev/ttyACM*")
+    if ports:
+        return ports[0]
+    return None
+
+
+def run_pm3_command(command, timeout=COMMAND_TIMEOUT):
+    port = find_pm3_port()
+    if not port:
+        return {"success": False, "error": "Device not detected. Check USB connection."}
+
+    full_cmd = [PM3_CLIENT_PATH, port, "-c", command]
+
+    try:
+        result = subprocess.run(
+            full_cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        output = result.stdout + result.stderr
+        return {"success": True, "output": output, "returncode": result.returncode}
+    except subprocess.TimeoutExpired:
+        return {"success": False, "error": "Command timed out."}
+    except FileNotFoundError:
+        return {"success": False, "error": "Proxmark3 software not found."}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+# ============================================================
+# LF TAG PATTERNS
+# ============================================================
+
+TAG_PATTERNS = [
+    {
+        "type": "paradox",
+        "name": "Paradox",
+        "frequency": "125 kHz",
+        "pattern": r"Paradox\s*-\s*ID:\s*(\d+)\s*FC:\s*(\d+)\s*Card:\s*(\d+),?\s*Checksum:\s*([0-9a-fA-F]+),?\s*Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["id", "facilityCode", "cardNumber", "checksum", "raw"],
+        "cloneCmd": lambda d: "lf paradox clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "hid",
+        "name": "HID Prox",
+        "frequency": "125 kHz",
+        "pattern": r"HID Prox\s*-?\s*.*?FC:\s*(\d+)\s*CN:\s*(\d+).*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["facilityCode", "cardNumber", "raw"],
+        "cloneCmd": lambda d: "lf hid clone -r " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "hid",
+        "name": "HID Prox",
+        "frequency": "125 kHz",
+        "pattern": r"HID Prox.*?TAG ID:\s*([0-9a-fA-F]+).*?FC:\s*(\d+).*?Card Number:\s*(\d+)",
+        "fields": ["raw", "facilityCode", "cardNumber"],
+        "cloneCmd": lambda d: "lf hid clone -r " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "em410x",
+        "name": "EM4100",
+        "frequency": "125 kHz",
+        "pattern": r"EM\s*4[01]0[05].*?EM TAG ID\s*:\s*([0-9a-fA-F]+)",
+        "fields": ["id"],
+        "cloneCmd": lambda d: "lf em 410x clone --id " + d["id"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "indala",
+        "name": "Indala",
+        "frequency": "125 kHz",
+        "pattern": r"Indala.*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["raw"],
+        "cloneCmd": lambda d: "lf indala clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "viking",
+        "name": "Viking",
+        "frequency": "125 kHz",
+        "pattern": r"Viking.*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["raw"],
+        "cloneCmd": lambda d: "lf viking clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "pyramid",
+        "name": "Pyramid",
+        "frequency": "125 kHz",
+        "pattern": r"Pyramid.*?FC:\s*(\d+).*?Card:\s*(\d+).*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["facilityCode", "cardNumber", "raw"],
+        "cloneCmd": lambda d: "lf pyramid clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "awid",
+        "name": "AWID",
+        "frequency": "125 kHz",
+        "pattern": r"AWID.*?FC:\s*(\d+).*?Card:\s*(\d+).*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["facilityCode", "cardNumber", "raw"],
+        "cloneCmd": lambda d: "lf awid clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "io",
+        "name": "ioProx",
+        "frequency": "125 kHz",
+        "pattern": r"ioProx.*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["raw"],
+        "cloneCmd": lambda d: "lf io clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "keri",
+        "name": "KERI",
+        "frequency": "125 kHz",
+        "pattern": r"KERI.*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["raw"],
+        "cloneCmd": lambda d: "lf keri clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "nexwatch",
+        "name": "NexWatch",
+        "frequency": "125 kHz",
+        "pattern": r"NexWatch.*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["raw"],
+        "cloneCmd": lambda d: "lf nexwatch clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+    {
+        "type": "securakey",
+        "name": "Securakey",
+        "frequency": "125 kHz",
+        "pattern": r"Securakey.*?Raw:\s*([0-9a-fA-F]+)",
+        "fields": ["raw"],
+        "cloneCmd": lambda d: "lf securakey clone --raw " + d["raw"],
+        "blankType": "T5577",
+    },
+]
+
+# HF tag types that are detected but NOT supported for cloning
+HF_UNSUPPORTED_TYPES = {
+    "DESFire": {
+        "name": "MIFARE DESFire",
+        "reason": "DESFire uses strong AES/3DES encryption that prevents duplication.",
+    },
+    "SEOS": {
+        "name": "HID SEOS",
+        "reason": "SEOS uses PKI-based cryptography that prevents duplication.",
+    },
+    "iCLASS": {
+        "name": "HID iCLASS",
+        "reason": "iCLASS SE/SR uses encrypted credentials that cannot be extracted.",
+    },
+    "NTAG": {
+        "name": "NXP NTAG",
+        "reason": "NTAG chips have a factory-locked UID that cannot be cloned.",
+    },
+    "Ultralight": {
+        "name": "MIFARE Ultralight",
+        "reason": "Ultralight fobs typically have locked OTP areas and fixed UIDs.",
+    },
+}
+
+
+# ============================================================
+# PARSERS
+# ============================================================
+
+
+def parse_lf_search(output):
+    if "No known 125/134 kHz tags found" in output:
+        return None
+
+    for tag in TAG_PATTERNS:
+        match = re.search(tag["pattern"], output, re.DOTALL | re.IGNORECASE)
+        if match:
+            data = {}
+            for i, field in enumerate(tag["fields"]):
+                data[field] = match.group(i + 1).strip()
+
+            is_false_positive = False
+            if "Odd size" in output and "false positive" in output.lower():
+                is_false_positive = True
+
+            return {
+                "type": tag["type"],
+                "name": tag["name"],
+                "frequency": tag["frequency"],
+                "data": data,
+                "cloneCommand": tag["cloneCmd"](data),
+                "blankType": tag["blankType"],
+                "possibleFalsePositive": is_false_positive,
+            }
+
+    return None
+
+
+def parse_mifare_info(output):
+    """
+    Parse output from 'hf search' to identify MIFARE Classic cards.
+    Returns fob info dict or None.
+    """
+    is_classic = False
+    uid = None
+    atqa = None
+    sak = None
+    card_size = None
+
+    uid_match = re.search(r"UID\s*[:=]\s*([0-9a-fA-F\s]+?)(?:\n|$)", output)
+    if uid_match:
+        uid = uid_match.group(1).strip().replace(" ", "")
+
+    atqa_match = re.search(r"ATQA\s*[:=]\s*([0-9a-fA-F\s]+)", output)
+    if atqa_match:
+        atqa = atqa_match.group(1).strip().replace(" ", "")
+
+    sak_match = re.search(r"SAK\s*[:=]\s*([0-9a-fA-F\s]+)", output)
+    if sak_match:
+        sak = sak_match.group(1).strip().replace(" ", "").split("[")[0].strip()
+
+    classic_indicators = [
+        "MIFARE Classic",
+        "MIFARE 1K",
+        "MIFARE 4K",
+        "MF1S50",
+        "MF1S70",
+    ]
+    for indicator in classic_indicators:
+        if indicator.lower() in output.lower():
+            is_classic = True
+            break
+
+    # SAK-based detection: 0x08 = Classic 1K, 0x18 = Classic 4K, 0x09 = Classic Mini
+    if sak:
+        sak_val = sak.lower().lstrip("0x")
+        if sak_val in ("08", "88"):
+            is_classic = True
+            card_size = "1K"
+        elif sak_val == "18":
+            is_classic = True
+            card_size = "4K"
+        elif sak_val == "09":
+            is_classic = True
+            card_size = "Mini"
+
+    if not is_classic or not uid:
+        return None
+
+    if not card_size:
+        if "4K" in output or "4k" in output:
+            card_size = "4K"
+        elif "Mini" in output or "mini" in output:
+            card_size = "Mini"
+        else:
+            card_size = "1K"
+
+    size_name = "MIFARE Classic " + card_size
+
+    return {
+        "type": "mifare_classic",
+        "name": size_name,
+        "frequency": "13.56 MHz",
+        "data": {
+            "uid": uid,
+            "atqa": atqa or "Unknown",
+            "sak": sak or "Unknown",
+            "size": card_size,
+        },
+        "blankType": "MIFARE Classic " + card_size + " (UID-changeable / magic)",
+        "cloneCommand": "__mifare_clone__",
+        "possibleFalsePositive": False,
+    }
+
+
+def check_card_presence():
+    """
+    Check if ANY card is physically present on the reader.
+    Returns: 'present', 'absent', or 'unknown'
+    """
+    time.sleep(SETTLE_DELAY)
+    result = run_pm3_command("lf t55xx detect")
+    if result["success"]:
+        if "T55x7" in result["output"]:
+            return "present"
+
+    time.sleep(SETTLE_DELAY)
+    result = run_pm3_command("lf search")
+    if result["success"]:
+        output = result["output"]
+        if "Valid" in output:
+            return "present"
+        for tag in TAG_PATTERNS:
+            if re.search(tag["pattern"], output, re.DOTALL | re.IGNORECASE):
+                return "present"
+        if "No known 125/134 kHz tags found" in output:
+            # Also check HF before declaring absent
+            time.sleep(SETTLE_DELAY)
+            hf_result = run_pm3_command("hf 14a reader")
+            if hf_result["success"] and re.search(r"UID\s*[:=]\s*[0-9a-fA-F]", hf_result["output"]):
+                return "present"
+            return "absent"
+
+    return "unknown"
+
+
+def parse_clone_result(output):
+    if "written and verified" in output.lower():
+        return {"success": True, "verified": True}
+    if "done" in output.lower():
+        return {"success": True, "verified": False}
+    if "error" in output.lower() or "fail" in output.lower():
+        error_match = re.search(r"(?:error|fail)[^\n]*", output, re.IGNORECASE)
+        return {"success": False, "error": error_match.group(0) if error_match else "Unknown error"}
+    return {"success": True, "verified": False}
+
+
+# ============================================================
+# MIFARE CLASSIC OPERATIONS
+# ============================================================
+
+DUMP_DIR = os.path.expanduser("~/fobclone_dumps")
+os.makedirs(DUMP_DIR, exist_ok=True)
+
+
+def mifare_dump(uid):
+    """
+    Dump all sectors of a MIFARE Classic card.
+    Uses autopwn which handles key recovery + dump automatically.
+    """
+    dump_path = os.path.join(DUMP_DIR, "hf-mf-{}-dump.bin".format(uid.upper()))
+
+    result = run_pm3_command("hf mf autopwn", timeout=120)
+    if not result["success"]:
+        return {"success": False, "error": result["error"]}
+
+    output = result["output"]
+
+    possible_paths = [
+        dump_path,
+        os.path.expanduser("~/.proxmark3/hf-mf-{}-dump.bin".format(uid.upper())),
+        os.path.expanduser("~/hf-mf-{}-dump.bin".format(uid.upper())),
+        os.path.expanduser("~/.proxmark3/hf-mf-{}-dump.bin".format(uid.lower())),
+        os.path.expanduser("~/hf-mf-{}-dump.bin".format(uid.lower())),
+    ]
+
+    # Check for file path in output
+    saved_match = re.search(r"(?:Saved|saved)\s+(?:to|file)\s*:?\s*`?([^`\n]+\.bin)", output)
+    if saved_match:
+        possible_paths.insert(0, saved_match.group(1).strip())
+
+    dump_match = re.search(r"saved\s+\d+\s+bytes\s+to.*?([^\s]+dump[^\s]*\.bin)", output, re.IGNORECASE)
+    if dump_match:
+        possible_paths.insert(0, dump_match.group(1).strip())
+
+    for p in possible_paths:
+        if os.path.isfile(p):
+            if p != dump_path:
+                shutil.copy2(p, dump_path)
+            return {"success": True, "dumpPath": dump_path}
+
+    if "key" in output.lower() and "found" not in output.lower():
+        return {
+            "success": False,
+            "error": "Could not recover encryption keys. This card may use non-default keys.",
+        }
+
+    return {
+        "success": False,
+        "error": "Could not dump card data. The card may use custom encryption keys.",
+    }
+
+
+def mifare_restore(uid, dump_path):
+    """Restore a dump to a blank MIFARE Classic card (with changeable UID)."""
+    if not os.path.isfile(dump_path):
+        return {"success": False, "error": "Dump file not found."}
+
+    uid_formatted = uid.upper()
+    result = run_pm3_command("hf mf csetuid --uid " + uid_formatted)
+    if not result["success"]:
+        return {"success": False, "error": "Could not set UID on blank card: " + result.get("error", "")}
+
+    output = result.get("output", "")
+    if "error" in output.lower() and "magic" in output.lower():
+        return {
+            "success": False,
+            "error": "The blank card is not a magic (UID-changeable) MIFARE card. You need a Gen1a or Gen2 magic card.",
+        }
+
+    time.sleep(SETTLE_DELAY)
+    result = run_pm3_command("hf mf cload -f " + dump_path)
+    if not result["success"]:
+        time.sleep(SETTLE_DELAY)
+        result = run_pm3_command("hf mf restore --1 -f " + dump_path)
+        if not result["success"]:
+            return {"success": False, "error": result.get("error", "Failed to write data to card.")}
+
+    output = result.get("output", "")
+    if "error" in output.lower() or "fail" in output.lower():
+        if "magic" in output.lower():
+            return {
+                "success": False,
+                "error": "Write failed. Make sure you are using a Gen1a or Gen2 magic MIFARE Classic card.",
+            }
+        return {"success": False, "error": "Write failed. Try again or use a different blank card."}
+
+    return {"success": True, "verified": False}
+
+
+def mifare_verify(original_uid):
+    """Verify the cloned MIFARE card matches the original UID."""
+    time.sleep(SETTLE_DELAY)
+    result = run_pm3_command("hf 14a reader")
+    if not result["success"]:
+        return {"success": False, "error": result["error"]}
+
+    output = result["output"]
+    uid_match = re.search(r"UID\s*[:=]\s*([0-9a-fA-F\s]+?)(?:\n|$)", output)
+    if not uid_match:
+        return {"success": False, "error": "Could not read the new card. Make sure it is on the reader."}
+
+    new_uid = uid_match.group(1).strip().replace(" ", "").upper()
+    original_clean = original_uid.strip().replace(" ", "").upper()
+
+    if new_uid == original_clean:
+        return {"success": True, "verified": True}
+    else:
+        return {
+            "success": False,
+            "error": "UID mismatch. Expected {} but got {}.".format(original_clean, new_uid),
+        }
+
+
+# ============================================================
+# API ENDPOINTS
+# ============================================================
+
+@app.route("/")
+def index():
+    return send_from_directory("static", "index.html")
+
+
+@app.route("/api/status", methods=["GET"])
+def device_status():
+    port = find_pm3_port()
+    if not port:
+        return jsonify({
+            "connected": False,
+            "error": "Device not detected. Check USB connection.",
+        })
+
+    result = run_pm3_command("hw version")
+    if not result["success"]:
+        return jsonify({
+            "connected": False,
+            "port": port,
+            "error": result["error"],
+        })
+
+    version = "Unknown"
+    ver_match = re.search(r"(Iceman/[^\s]+)", result["output"])
+    if ver_match:
+        version = ver_match.group(1)
+
+    return jsonify({
+        "connected": True,
+        "port": port,
+        "firmware": version,
+    })
+
+
+@app.route("/api/read", methods=["POST"])
+def read_fob():
+    # Brief delay to let RF field settle before reading
+    time.sleep(SETTLE_DELAY)
+
+    # ── Step 1: Quick HF ping to see if an HF card is present ──
+    # This is fast and definitive — if we get a UID, it's a real HF card.
+    # We check HF first because HF cards on the LF antenna cause false
+    # positives (lf search pattern-matches noise as Indala, Paradox, etc.)
+    ping_result = run_pm3_command("hf 14a reader")
+    hf_card_present = False
+    confirmed_uid = None
+
+    if ping_result["success"]:
+        uid_confirm = re.search(r"UID\s*[:=]\s*([0-9a-fA-F\s]+?)(?:\n|$)", ping_result["output"])
+        if uid_confirm:
+            confirmed_uid = uid_confirm.group(1).strip().replace(" ", "")
+            hf_card_present = True
+
+    # ── Step 2: If HF card found, identify it (skip LF entirely) ──
+    if hf_card_present:
+        time.sleep(SETTLE_DELAY)
+        hf_result = run_pm3_command("hf search")
+
+        if hf_result["success"]:
+            hf_output = hf_result["output"]
+
+            # Check for MIFARE Classic (supported)
+            mf_info = parse_mifare_info(hf_output)
+            if mf_info:
+                return jsonify({
+                    "success": True,
+                    "fob": mf_info,
+                    "step": "read",
+                })
+
+            # Check for unsupported HF types
+            for hf_type, info in HF_UNSUPPORTED_TYPES.items():
+                if hf_type.lower() in hf_output.lower():
+                    return jsonify({
+                        "success": True,
+                        "fob": {
+                            "type": "unsupported",
+                            "name": info["name"],
+                            "frequency": "13.56 MHz",
+                            "data": {"uid": confirmed_uid},
+                            "reason": info["reason"],
+                        },
+                        "step": "read",
+                    })
+
+        # HF card present but type unknown
+        return jsonify({
+            "success": True,
+            "fob": {
+                "type": "unsupported",
+                "name": "Unknown HF Tag",
+                "frequency": "13.56 MHz",
+                "data": {"uid": confirmed_uid},
+                "reason": "This tag type was not recognized. It may use proprietary encryption.",
+            },
+            "step": "read",
+        })
+
+    # ── Step 3: No HF card — try LF ──
+    time.sleep(SETTLE_DELAY)
+    result = run_pm3_command("lf search")
+
+    if result["success"]:
+        fob_data = parse_lf_search(result["output"])
+        if fob_data:
+            # Confirmation scan: read again to make sure it's not noise
+            time.sleep(SETTLE_DELAY)
+            confirm_result = run_pm3_command("lf search")
+            confirm_data = parse_lf_search(confirm_result["output"]) if confirm_result["success"] else None
+
+            if confirm_data and confirm_data.get("type") == fob_data["type"]:
+                # Two reads agree — confirmed real
+                return jsonify({
+                    "success": True,
+                    "fob": confirm_data,
+                    "step": "read",
+                })
+
+            # Disagreement — tiebreaker third read
+            time.sleep(SETTLE_DELAY)
+            tie_result = run_pm3_command("lf search")
+            tie_data = parse_lf_search(tie_result["output"]) if tie_result["success"] else None
+
+            if tie_data and tie_data.get("type") == fob_data["type"]:
+                # First and third agree
+                return jsonify({
+                    "success": True,
+                    "fob": tie_data,
+                    "step": "read",
+                })
+
+            if tie_data and confirm_data and tie_data.get("type") == confirm_data.get("type"):
+                # Second and third agree
+                return jsonify({
+                    "success": True,
+                    "fob": tie_data,
+                    "step": "read",
+                })
+
+            # No two out of three agree — likely noise, not a real card
+            # Fall through to "no fob detected"
+
+    # ── Nothing found at all ──
+    return jsonify({
+        "success": False,
+        "error": "No fob detected. Place it flat on the reader and make sure it is centered.",
+        "hint": "If the fob is thin or card-shaped, try rotating it 90\u00b0.",
+        "step": "read",
+    })
+
+
+@app.route("/api/check-presence", methods=["POST"])
+def check_presence():
+    delay = request.args.get("delay", 0, type=float)
+    if delay > 0:
+        time.sleep(min(delay, 3))
+
+    presence = check_card_presence()
+
+    return jsonify({
+        "success": True,
+        "presence": presence,
+        "step": "check",
+    })
+
+
+@app.route("/api/clone", methods=["POST"])
+def clone_fob():
+    body = request.get_json()
+    if not body:
+        return jsonify({
+            "success": False,
+            "error": "Missing request body.",
+            "step": "clone",
+        }), 400
+
+    clone_cmd = body.get("cloneCommand", "")
+
+    # ── MIFARE Classic clone path ──
+    if clone_cmd == "__mifare_clone__":
+        fob = body.get("fob")
+        if not fob or not fob.get("data", {}).get("uid"):
+            return jsonify({
+                "success": False,
+                "error": "Missing MIFARE card data.",
+                "step": "clone",
+            }), 400
+
+        uid = fob["data"]["uid"]
+        dump_path = os.path.join(DUMP_DIR, "hf-mf-{}-dump.bin".format(uid.upper()))
+
+        if not os.path.isfile(dump_path):
+            return jsonify({
+                "success": False,
+                "error": "Card data not dumped yet. Please re-read the original card.",
+                "step": "clone",
+            }), 400
+
+        restore_result = mifare_restore(uid, dump_path)
+        if not restore_result["success"]:
+            return jsonify({
+                "success": False,
+                "error": restore_result["error"],
+                "step": "clone",
+            })
+
+        return jsonify({
+            "success": True,
+            "verified": False,
+            "attempt": 1,
+            "step": "clone",
+        })
+
+    # ── LF clone path ──
+    if not clone_cmd:
+        return jsonify({
+            "success": False,
+            "error": "Missing clone command.",
+            "step": "clone",
+        }), 400
+
+    allowed_prefixes = [
+        "lf paradox clone", "lf hid clone", "lf em 410x clone",
+        "lf indala clone", "lf viking clone", "lf pyramid clone",
+        "lf awid clone", "lf io clone", "lf keri clone",
+        "lf nexwatch clone", "lf securakey clone",
+    ]
+    if not any(clone_cmd.startswith(prefix) for prefix in allowed_prefixes):
+        return jsonify({
+            "success": False,
+            "error": "Invalid command.",
+            "step": "clone",
+        }), 400
+
+    max_attempts = 5
+    last_error = None
+
+    for attempt in range(max_attempts):
+        if attempt > 0:
+            time.sleep(SETTLE_DELAY * 2)  # extra time before retry
+
+        result = run_pm3_command(clone_cmd)
+        if not result["success"]:
+            last_error = result["error"]
+            continue
+
+        clone_status = parse_clone_result(result["output"])
+
+        if clone_status["success"]:
+            time.sleep(SETTLE_DELAY)
+            verify_result = run_pm3_command("lf search")
+            verified = False
+            if verify_result["success"]:
+                verify_fob = parse_lf_search(verify_result["output"])
+                if verify_fob:
+                    verified = True
+
+            return jsonify({
+                "success": True,
+                "verified": verified,
+                "attempt": attempt + 1,
+                "step": "clone",
+            })
+        else:
+            last_error = clone_status.get("error", "Write failed")
+
+    return jsonify({
+        "success": False,
+        "error": last_error or "Could not write to fob after multiple attempts.",
+        "step": "clone",
+    })
+
+
+@app.route("/api/mifare/dump", methods=["POST"])
+def mifare_dump_endpoint():
+    """Dump all sectors of the MIFARE Classic card currently on the reader."""
+    body = request.get_json()
+    uid = body.get("uid") if body else None
+
+    if not uid:
+        return jsonify({
+            "success": False,
+            "error": "Missing UID.",
+            "step": "dump",
+        }), 400
+
+    dump_result = mifare_dump(uid)
+    return jsonify({
+        "success": dump_result["success"],
+        "error": dump_result.get("error"),
+        "dumpPath": dump_result.get("dumpPath"),
+        "step": "dump",
+    })
+
+
+@app.route("/api/mifare/verify", methods=["POST"])
+def mifare_verify_endpoint():
+    """Verify the cloned MIFARE card matches the original."""
+    body = request.get_json()
+    uid = body.get("uid") if body else None
+
+    if not uid:
+        return jsonify({
+            "success": False,
+            "error": "Missing original UID.",
+            "step": "verify",
+        }), 400
+
+    verify_result = mifare_verify(uid)
+    return jsonify({
+        "success": verify_result.get("success", False),
+        "verified": verify_result.get("verified", False),
+        "error": verify_result.get("error"),
+        "step": "verify",
+    })
+
+
+@app.route("/api/verify", methods=["POST"])
+def verify_fob():
+    """Generic verify endpoint used by the auto-verify flow."""
+    body = request.get_json() or {}
+    fob_type = body.get("type", "lf")
+
+    if fob_type == "mifare_classic":
+        uid = body.get("uid", "")
+        result = mifare_verify(uid)
+        return jsonify(result)
+    else:
+        time.sleep(SETTLE_DELAY)
+        result = run_pm3_command("lf search")
+        if not result["success"]:
+            return jsonify({"success": False, "error": "Could not read card."})
+        fob_data = parse_lf_search(result["output"])
+        if fob_data:
+            return jsonify({"success": True, "fob": fob_data})
+        return jsonify({"success": False, "error": "No card detected during verification."})
+
+
+@app.route("/api/wipe", methods=["POST"])
+def wipe_blank():
+    time.sleep(SETTLE_DELAY)
+    detect_result = run_pm3_command("lf t55xx detect")
+    if not detect_result["success"]:
+        return jsonify({
+            "success": False,
+            "error": detect_result["error"],
+            "step": "wipe",
+        }), 500
+
+    if "T55x7" not in detect_result.get("output", ""):
+        return jsonify({
+            "success": False,
+            "error": "No writable card detected. Place a blank fob on the reader.",
+            "step": "wipe",
+        })
+
+    time.sleep(SETTLE_DELAY)
+    wipe_result = run_pm3_command("lf t55xx wipe")
+    if not wipe_result["success"]:
+        return jsonify({
+            "success": False,
+            "error": wipe_result["error"],
+            "step": "wipe",
+        }), 500
+
+    return jsonify({
+        "success": True,
+        "message": "Card wiped to factory defaults.",
+        "step": "wipe",
+    })
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+if __name__ == "__main__":
+    print("\n" + "=" * 55)
+    print("  FobClone Server")
+    print("=" * 55)
+
+    port = find_pm3_port()
+    if port:
+        print("  Proxmark3 detected on " + port)
+    else:
+        print("  Proxmark3 not detected - plug in device")
+
+    print("  PM3 client: " + PM3_CLIENT_PATH)
+    print("  Dump directory: " + DUMP_DIR)
+    print("  Starting server at http://localhost:5001")
+    print("=" * 55 + "\n")
+
+    app.run(host="0.0.0.0", port=5001, debug=True)
