@@ -69,6 +69,16 @@ def get_file_hashes():
     return hashes
 
 
+def sanitize_uid(uid):
+    """Validate and sanitize a UID to hex characters only. Returns clean UID or None."""
+    if not uid:
+        return None
+    clean = uid.strip().replace(" ", "").replace(":", "")
+    if not re.match(r'^[0-9a-fA-F]+$', clean):
+        return None
+    return clean
+
+
 def license_guard():
     """Returns an error response if device is not licensed, or None if OK."""
     result = check_license()
@@ -716,14 +726,13 @@ def clone_fob():
     # ── MIFARE Classic clone path ──
     if clone_cmd == "__mifare_clone__":
         fob = body.get("fob")
-        if not fob or not fob.get("data", {}).get("uid"):
+        uid = sanitize_uid(fob.get("data", {}).get("uid") if fob else None)
+        if not uid:
             return jsonify({
                 "success": False,
-                "error": "Missing MIFARE card data.",
+                "error": "Missing or invalid MIFARE card data.",
                 "step": "clone",
             }), 400
-
-        uid = fob["data"]["uid"]
         dump_path = os.path.join(DUMP_DIR, "hf-mf-{}-dump.bin".format(uid.upper()))
 
         if not os.path.isfile(dump_path):
@@ -768,6 +777,14 @@ def clone_fob():
         return jsonify({
             "success": False,
             "error": "Invalid command.",
+            "step": "clone",
+        }), 400
+
+    # Validate that arguments after the prefix are only hex, dashes, and flags
+    if not re.match(r'^[a-zA-Z0-9 \-]+$', clone_cmd):
+        return jsonify({
+            "success": False,
+            "error": "Invalid command characters.",
             "step": "clone",
         }), 400
 
@@ -826,12 +843,12 @@ def mifare_dump_endpoint():
         return blocked
 
     body = request.get_json()
-    uid = body.get("uid") if body else None
+    uid = sanitize_uid(body.get("uid") if body else None)
 
     if not uid:
         return jsonify({
             "success": False,
-            "error": "Missing UID.",
+            "error": "Missing or invalid UID.",
             "step": "dump",
         }), 400
 
@@ -848,12 +865,12 @@ def mifare_dump_endpoint():
 def mifare_verify_endpoint():
     """Verify the cloned MIFARE card matches the original."""
     body = request.get_json()
-    uid = body.get("uid") if body else None
+    uid = sanitize_uid(body.get("uid") if body else None)
 
     if not uid:
         return jsonify({
             "success": False,
-            "error": "Missing original UID.",
+            "error": "Missing or invalid UID.",
             "step": "verify",
         }), 400
 
@@ -873,7 +890,9 @@ def verify_fob():
     fob_type = body.get("type", "lf")
 
     if fob_type == "mifare_classic":
-        uid = body.get("uid", "")
+        uid = sanitize_uid(body.get("uid", ""))
+        if not uid:
+            return jsonify({"success": False, "error": "Missing or invalid UID."})
         result = mifare_verify(uid)
         return jsonify(result)
     else:
