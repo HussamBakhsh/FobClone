@@ -131,6 +131,7 @@ def _supabase_headers():
         "Authorization": "Bearer " + SUPABASE_KEY,
         "Content-Type": "application/json",
         "Prefer": "return=minimal",
+        "x-device-id": DEVICE_ID,
     }
 
 
