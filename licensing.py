@@ -341,6 +341,16 @@ def check_license():
     return {"licensed": True, "reason": "License valid (offline, {} days since last check).".format(days_since)}
 
 
+def report_integrity(file_hashes):
+    """Report file hashes to Supabase so admin can detect tampering."""
+    return _supabase_upsert("devices", {
+        "id": DEVICE_ID,
+        "store_id": STORE_ID,
+        "last_seen": datetime.now(timezone.utc).isoformat(),
+        "file_hashes": json.dumps(file_hashes),
+    })
+
+
 def is_licensed():
     """Simple boolean check. Use in endpoint guards."""
     return check_license()["licensed"]

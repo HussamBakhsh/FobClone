@@ -15,7 +15,10 @@ import threading
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
-from licensing import check_license, log_event, sync_events, get_local_stats, DEVICE_ID, STORE_ID
+import hashlib
+from functools import wraps
+from licensing import check_license, log_event, sync_events, get_local_stats, report_integrity, DEVICE_ID, STORE_ID
+from config import API_TOKEN
 
 # ============================================================
 # CONFIGURATION
@@ -33,6 +36,37 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 app = Flask(__name__, static_folder="static")
 CORS(app)
+
+PROTECTED_FILES = ["server.py", "licensing.py"]
+
+
+def require_token(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        token = request.headers.get("X-API-Token") or request.args.get("token")
+        if token != API_TOKEN:
+            return jsonify({"success": False, "error": "Unauthorized."}), 401
+        return f(*args, **kwargs)
+    return decorated
+
+
+@app.before_request
+def check_api_token():
+    if request.path == "/" or request.path.startswith("/static"):
+        return None
+    token = request.headers.get("X-API-Token") or request.args.get("token")
+    if token != API_TOKEN:
+        return jsonify({"success": False, "error": "Unauthorized."}), 401
+
+
+def get_file_hashes():
+    hashes = {}
+    for fname in PROTECTED_FILES:
+        fpath = os.path.join(APP_DIR, fname)
+        if os.path.isfile(fpath):
+            with open(fpath, "rb") as f:
+                hashes[fname] = hashlib.sha256(f.read()).hexdigest()
+    return hashes
 
 
 def license_guard():
@@ -909,6 +943,7 @@ def license_status():
 def force_sync():
     """Force sync local events to Supabase."""
     synced = sync_events()
+    report_integrity(get_file_hashes())
     return jsonify({
         "success": True,
         "synced": synced,
@@ -933,6 +968,8 @@ def git_run(args):
 
 @app.route("/api/update/check", methods=["GET"])
 def update_check():
+    report_integrity(get_file_hashes())
+
     _, rc = git_run(["fetch", "origin", "main"])
     if rc != 0:
         return jsonify({"available": False, "error": "Could not reach update server."})
@@ -996,4 +1033,4 @@ if __name__ == "__main__":
     print("  Starting server at http://localhost:5001")
     print("=" * 55 + "\n")
 
-    app.run(host="0.0.0.0", port=5001, debug=True)
+    app.run(host="0.0.0.0", port=5001, debug=False)

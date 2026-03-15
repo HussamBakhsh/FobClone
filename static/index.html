@@ -98,6 +98,7 @@
 <div class="footer">FobClone v1.1</div>
 <script>
 var API = window.location.origin + "/api";
+var API_TOKEN = "fbc_a7x9Km4Qp2Wd8rLn";
 var connected = false;
 var fobData = null;
 var savedCode = null;
@@ -106,6 +107,13 @@ var mfDumped = false;
 
 var MAX_RETRIES = 5;
 var RETRY_DELAY = 2000;
+
+function apiFetch(url, opts) {
+  opts = opts || {};
+  opts.headers = opts.headers || {};
+  opts.headers["X-API-Token"] = API_TOKEN;
+  return fetch(url, opts);
+}
 
 // ── HELPERS ──
 
@@ -449,7 +457,7 @@ function showVerifyFail(msg) {
 function doRead(attempt) {
   if (!attempt) attempt = 1;
   showReading();
-  fetch(API + "/read", { method: "POST" })
+  apiFetch(API + "/read", { method: "POST" })
     .then(function(r) { return r.json(); })
     .then(function(d) {
       if (d.success && d.fob) {
@@ -484,7 +492,7 @@ function doMifareDump(attempt) {
   if (!attempt) attempt = 1;
   showDumping();
 
-  fetch(API + "/mifare/dump", {
+  apiFetch(API + "/mifare/dump", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ uid: fobData.data.uid })
@@ -516,7 +524,7 @@ function doClone(attempt) {
   // First attempt: do a safety check to see if original is still on reader
   if (attempt === 1) {
     showSafetyCheck();
-    fetch(API + "/read", { method: "POST" })
+    apiFetch(API + "/read", { method: "POST" })
       .then(function(r) { return r.json(); })
       .then(function(d) {
         if (d.success && d.fob && d.fob.data) {
@@ -549,7 +557,7 @@ function doCloneWrite(attempt) {
 
   sleep(1500)
     .then(function() {
-      return fetch(API + "/clone", {
+      return apiFetch(API + "/clone", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
@@ -585,7 +593,7 @@ function doVerify(attempt) {
   if (!attempt) attempt = 1;
 
   if (fobData && fobData.type === "mifare_classic") {
-    fetch(API + "/mifare/verify", {
+    apiFetch(API + "/mifare/verify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ uid: fobData.data.uid })
@@ -608,7 +616,7 @@ function doVerify(attempt) {
         }
       });
   } else {
-    fetch(API + "/read", { method: "POST" })
+    apiFetch(API + "/read", { method: "POST" })
       .then(function(r) { return r.json(); })
       .then(function(d) {
         if (d.success && d.fob && d.fob.data) {
@@ -637,7 +645,7 @@ function doVerify(attempt) {
 }
 
 function checkConnection() {
-  fetch(API + "/status")
+  apiFetch(API + "/status")
     .then(function(r) { return r.json(); })
     .then(function(d) {
       var w = connected;
@@ -670,11 +678,11 @@ function refreshScreen() {
 var wasOnline = false;
 
 function checkAndApplyUpdate() {
-  fetch(API + "/update/check")
+  apiFetch(API + "/update/check")
     .then(function(r) { return r.json(); })
     .then(function(d) {
       if (d.available) {
-        fetch(API + "/update/apply", { method: "POST" })
+        apiFetch(API + "/update/apply", { method: "POST" })
           .then(function(r) { return r.json(); })
           .then(function(d) {
             if (d.success) {
