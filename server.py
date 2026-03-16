@@ -26,9 +26,11 @@ from config import API_TOKEN
 
 PM3_CLIENT_PATH = os.path.expanduser("~/proxmark3/client/proxmark3")
 PM3_PORT = None
+PM3_UDP_PORT = 4321  # SerialPipe UDP bridge port for Android
 COMMAND_TIMEOUT = 30
 SETTLE_DELAY = 1.5  # seconds to wait between PM3 commands for RF field settling
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+IS_ANDROID = os.path.isdir("/data/data/com.termux")
 
 # ============================================================
 # APP SETUP
@@ -95,6 +97,8 @@ def license_guard():
 def find_pm3_port():
     if PM3_PORT:
         return PM3_PORT
+    if IS_ANDROID:
+        return "udp:localhost:{}".format(PM3_UDP_PORT)
     ports = glob.glob("/dev/tty.usbmodem*")
     if ports:
         return ports[0]
