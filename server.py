@@ -116,15 +116,29 @@ def run_pm3_command(command, timeout=COMMAND_TIMEOUT):
     full_cmd = [PM3_CLIENT_PATH, port, "-c", command]
 
     try:
+        # Use temp file instead of PIPE — proxmark3 client behaves differently
+        # when stdout/stderr are pipes vs files/terminal
+        import tempfile
+        tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False)
+        tmp_path = tmp.name
+        tmp.close()
+
         result = subprocess.run(
             full_cmd,
-            capture_output=True,
-            text=True,
+            stdout=open(tmp_path, 'w'),
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
             timeout=timeout,
         )
-        output = result.stdout + result.stderr
+        with open(tmp_path, 'r') as f:
+            output = f.read()
+        os.unlink(tmp_path)
         return {"success": True, "output": output, "returncode": result.returncode}
     except subprocess.TimeoutExpired:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
         return {"success": False, "error": "Command timed out."}
     except FileNotFoundError:
         return {"success": False, "error": "Proxmark3 software not found."}
