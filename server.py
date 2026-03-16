@@ -571,19 +571,6 @@ def device_status():
             "error": "Device not detected. Check USB connection.",
         })
 
-    result = run_pm3_command("hw version")
-    if not result["success"]:
-        return jsonify({
-            "connected": False,
-            "port": port,
-            "error": result["error"],
-        })
-
-    version = "Unknown"
-    ver_match = re.search(r"(Iceman/[^\s]+)", result["output"])
-    if ver_match:
-        version = ver_match.group(1)
-
     return jsonify({
         "connected": True,
         "port": port,
@@ -1068,4 +1055,4 @@ if __name__ == "__main__":
     print("  Starting server at http://localhost:5001")
     print("=" * 55 + "\n")
 
-    app.run(host="0.0.0.0", port=5001, debug=False)
+    app.run(host="0.0.0.0", port=5001, debug=False, threaded=True)
