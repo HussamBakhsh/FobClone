@@ -113,21 +113,22 @@ def run_pm3_command(command, timeout=COMMAND_TIMEOUT):
     if not port:
         return {"success": False, "error": "Device not detected. Check USB connection."}
 
-    full_cmd = [PM3_CLIENT_PATH, port, "-c", command]
-
     try:
-        # Use temp file instead of PIPE — proxmark3 client behaves differently
-        # when stdout/stderr are pipes vs files/terminal
-        import tempfile
+        import tempfile, shlex
         tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False)
         tmp_path = tmp.name
         tmp.close()
 
+        # Run through shell — proxmark3 client needs terminal-like environment
+        shell_cmd = '{} {} -c {} > {} 2>&1'.format(
+            shlex.quote(PM3_CLIENT_PATH),
+            shlex.quote(port),
+            shlex.quote(command),
+            shlex.quote(tmp_path),
+        )
         result = subprocess.run(
-            full_cmd,
-            stdout=open(tmp_path, 'w'),
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
+            shell_cmd,
+            shell=True,
             timeout=timeout,
         )
         with open(tmp_path, 'r') as f:
