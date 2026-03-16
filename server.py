@@ -26,11 +26,9 @@ from config import API_TOKEN
 
 PM3_CLIENT_PATH = os.path.expanduser("~/proxmark3/client/proxmark3")
 PM3_PORT = None
-PM3_UDP_PORT = 4321  # SerialPipe UDP bridge port for Android
 COMMAND_TIMEOUT = 30
 SETTLE_DELAY = 1.5  # seconds to wait between PM3 commands for RF field settling
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-IS_ANDROID = os.path.isdir("/data/data/com.termux")
 
 # ============================================================
 # APP SETUP
@@ -94,6 +92,9 @@ def license_guard():
     return None
 
 
+IS_ANDROID = os.path.isdir("/data/data/com.termux")
+PM3_UDP_PORT = 4321
+
 def find_pm3_port():
     if PM3_PORT:
         return PM3_PORT
@@ -116,27 +117,15 @@ def run_pm3_command(command, timeout=COMMAND_TIMEOUT):
     full_cmd = [PM3_CLIENT_PATH, port, "-c", command]
 
     try:
-        import tempfile
-        tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False)
-        tmp_path = tmp.name
-        tmp.close()
-
         result = subprocess.run(
             full_cmd,
-            stdout=open(tmp_path, 'w'),
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
             timeout=timeout,
         )
-        with open(tmp_path, 'r') as f:
-            output = f.read()
-        os.unlink(tmp_path)
+        output = result.stdout + result.stderr
         return {"success": True, "output": output, "returncode": result.returncode}
     except subprocess.TimeoutExpired:
-        try:
-            os.unlink(tmp_path)
-        except Exception:
-            pass
         return {"success": False, "error": "Command timed out."}
     except FileNotFoundError:
         return {"success": False, "error": "Proxmark3 software not found."}
@@ -570,6 +559,19 @@ def device_status():
             "connected": False,
             "error": "Device not detected. Check USB connection.",
         })
+
+    result = run_pm3_command("hw version")
+    if not result["success"]:
+        return jsonify({
+            "connected": False,
+            "port": port,
+            "error": result["error"],
+        })
+
+    version = "Unknown"
+    ver_match = re.search(r"(Iceman/[^\s]+)", result["output"])
+    if ver_match:
+        version = ver_match.group(1)
 
     return jsonify({
         "connected": True,
@@ -1055,4 +1057,4 @@ if __name__ == "__main__":
     print("  Starting server at http://localhost:5001")
     print("=" * 55 + "\n")
 
-    app.run(host="0.0.0.0", port=5001, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=5001, debug=False)
