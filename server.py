@@ -1032,6 +1032,29 @@ def update_apply():
 
 
 # ============================================================
+# KIOSK MODE
+# ============================================================
+
+@app.route("/api/kiosk/wifi", methods=["POST"])
+def kiosk_wifi():
+    """Open WiFi settings on Android."""
+    if IS_ANDROID:
+        os.system("am start -a android.settings.WIFI_SETTINGS 2>/dev/null &")
+        return jsonify({"success": True})
+    return jsonify({"success": False, "error": "Not on Android."})
+
+
+@app.route("/api/kiosk/exit", methods=["POST"])
+def kiosk_exit():
+    """Exit kiosk mode — unpin screen and restore navigation."""
+    if IS_ANDROID:
+        os.system("su -c 'settings put global policy_control null' 2>/dev/null &")
+        os.system("am start -a android.settings.SETTINGS 2>/dev/null &")
+        return jsonify({"success": True})
+    return jsonify({"success": False, "error": "Not on Android."})
+
+
+# ============================================================
 # MAIN
 # ============================================================
 
