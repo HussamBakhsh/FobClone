@@ -78,28 +78,18 @@
   .btn-row .big-btn { flex: 1; font-size: 15px; padding: 16px; }
   .footer { padding: 16px 24px; text-align: center; font-size: 11px; color: var(--text-secondary); font-family: 'DM Mono', monospace; border-top: 1px solid var(--border); background: var(--card); }
   .header-right { display: flex; align-items: center; gap: 8px; }
-  .wifi-btn { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--border); background: var(--card); display: flex; align-items: center; justify-content: center; cursor: pointer; }
-  .wifi-btn:active { background: var(--bg); }
-  .pin-overlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.6); z-index: 999; align-items: center; justify-content: center; }
-  .pin-overlay.show { display: flex; }
-  .pin-box { background: var(--card); border-radius: var(--radius); padding: 32px; text-align: center; width: 300px; box-shadow: var(--shadow-lg); }
-  .pin-box h3 { margin-bottom: 16px; font-size: 18px; }
-  .pin-input { width: 100%; padding: 14px; font-size: 24px; text-align: center; border: 2px solid var(--border); border-radius: var(--radius-sm); font-family: 'DM Mono', monospace; letter-spacing: 8px; outline: none; }
-  .pin-input:focus { border-color: var(--accent); }
-  .pin-error { color: var(--red); font-size: 13px; margin-top: 8px; display: none; }
-  .pin-cancel { margin-top: 12px; font-size: 14px; color: var(--text-secondary); cursor: pointer; border: none; background: none; font-family: 'DM Sans', sans-serif; }
   @keyframes drawCheck { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
   .anim-check { stroke-dasharray: 24; stroke-dashoffset: 24; animation: drawCheck 0.4s ease 0.2s forwards; }
 </style>
 </head>
 <body>
 <div class="header">
-  <div class="logo" id="logo-tap" onclick="handleLogoTap()">
+  <div class="logo">
     <div class="logo-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"/><circle cx="12" cy="12" r="2"/></svg></div>
     FobClone
   </div>
   <div class="header-right">
-    <div class="wifi-btn" id="wifi-btn" onclick="openWifi()"><svg id="wifi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg></div>
+    <svg id="wifi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
     <div id="conn" class="conn-badge offline"><div class="conn-dot"></div><span id="conn-text">Offline</span></div>
   </div>
 </div>
@@ -115,14 +105,6 @@
   <div id="btn-area"></div>
 </div>
 <div class="footer">FobClone v1.1</div>
-<div class="pin-overlay" id="pin-overlay">
-  <div class="pin-box">
-    <h3>Admin Access</h3>
-    <input type="password" class="pin-input" id="pin-input" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="----">
-    <div class="pin-error" id="pin-error">Incorrect PIN</div>
-    <button class="pin-cancel" onclick="closePin()">Cancel</button>
-  </div>
-</div>
 <script>
 var API = window.location.origin + "/api";
 var API_TOKEN = "fbc_a7x9Km4Qp2Wd8rLn";
@@ -735,63 +717,13 @@ window.addEventListener("online", function() { wasOnline = false; checkOnlineAnd
 checkOnlineAndUpdate();
 setInterval(checkOnlineAndUpdate, 60000);
 
-// ── WIFI & KIOSK ──
-
 function updateWifiIcon() {
-  var icon = document.getElementById("wifi-icon");
-  if (navigator.onLine) {
-    icon.setAttribute("stroke", "var(--green)");
-  } else {
-    icon.setAttribute("stroke", "var(--text-secondary)");
-  }
+  var ic = document.getElementById("wifi-icon");
+  ic.setAttribute("stroke", navigator.onLine ? "var(--green)" : "var(--text-secondary)");
 }
-
-function openWifi() {
-  apiFetch(API + "/kiosk/wifi", { method: "POST" }).catch(function() {});
-}
-
 window.addEventListener("online", updateWifiIcon);
 window.addEventListener("offline", updateWifiIcon);
 updateWifiIcon();
-
-var logoTapCount = 0;
-var logoTapTimer = null;
-function handleLogoTap() {
-  logoTapCount++;
-  if (logoTapTimer) clearTimeout(logoTapTimer);
-  logoTapTimer = setTimeout(function() { logoTapCount = 0; }, 2000);
-  if (logoTapCount >= 7) {
-    logoTapCount = 0;
-    showPin();
-  }
-}
-
-function showPin() {
-  document.getElementById("pin-overlay").classList.add("show");
-  var inp = document.getElementById("pin-input");
-  inp.value = "";
-  document.getElementById("pin-error").style.display = "none";
-  inp.focus();
-  inp.addEventListener("input", checkPin);
-}
-
-function checkPin() {
-  var val = document.getElementById("pin-input").value;
-  if (val.length === 4) {
-    if (val === "2468") {
-      closePin();
-      apiFetch(API + "/kiosk/exit", { method: "POST" }).catch(function() {});
-    } else {
-      document.getElementById("pin-error").style.display = "block";
-      document.getElementById("pin-input").value = "";
-    }
-  }
-}
-
-function closePin() {
-  document.getElementById("pin-overlay").classList.remove("show");
-  document.getElementById("pin-input").removeEventListener("input", checkPin);
-}
 
 checkConnection();
 setInterval(checkConnection, 5000);
