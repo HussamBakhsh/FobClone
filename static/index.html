@@ -99,7 +99,7 @@
     FobClone
   </div>
   <div class="header-right">
-    <div class="wifi-btn" onclick="openWifi()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
+    <div class="wifi-btn" id="wifi-btn" onclick="openWifi()"><svg id="wifi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg></div>
     <div id="conn" class="conn-badge offline"><div class="conn-dot"></div><span id="conn-text">Offline</span></div>
   </div>
 </div>
@@ -737,9 +737,22 @@ setInterval(checkOnlineAndUpdate, 60000);
 
 // ── WIFI & KIOSK ──
 
+function updateWifiIcon() {
+  var icon = document.getElementById("wifi-icon");
+  if (navigator.onLine) {
+    icon.setAttribute("stroke", "var(--green)");
+  } else {
+    icon.setAttribute("stroke", "var(--text-secondary)");
+  }
+}
+
 function openWifi() {
   apiFetch(API + "/kiosk/wifi", { method: "POST" }).catch(function() {});
 }
+
+window.addEventListener("online", updateWifiIcon);
+window.addEventListener("offline", updateWifiIcon);
+updateWifiIcon();
 
 var logoTapCount = 0;
 var logoTapTimer = null;
