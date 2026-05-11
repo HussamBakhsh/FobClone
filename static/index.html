@@ -106,10 +106,12 @@
   <div id="btn-area"></div>
 </div>
 <div class="footer">FobClone v1.1</div>
+<script src="/runtime-config.js"></script>
 <script>
 var API = window.location.origin + "/api";
-var API_TOKEN = "change-me-to-a-long-random-token";
-var APP_VERSION = "1.1";
+var RUNTIME_CONFIG = window.FOBCLONE_CONFIG || {};
+var API_TOKEN = RUNTIME_CONFIG.apiToken || "change-me-to-a-long-random-token";
+var APP_VERSION = RUNTIME_CONFIG.appVersion || "1.1";
 var OPERATOR_ID = localStorage.getItem("fobclone_operator_id") || "kiosk";
 var connected = false;
 var fobData = null;

@@ -20,6 +20,11 @@ except ImportError:
 
 from config import SUPABASE_URL, SUPABASE_KEY, STORE_ID, STORE_NAME, STORE_CITY
 
+try:
+    from config import UPDATE_CHANNEL
+except ImportError:
+    UPDATE_CHANNEL = "stable"
+
 # ============================================================
 # PATHS
 # ============================================================
@@ -218,6 +223,25 @@ def _supabase_upsert(table, data):
         return False
 
 
+def _supabase_patch(table, params, data):
+    """PATCH rows in a Supabase table."""
+    if not HAS_REQUESTS:
+        return False
+    try:
+        headers = _supabase_headers()
+        headers["Prefer"] = "return=minimal"
+        resp = requests.patch(
+            SUPABASE_URL + "/rest/v1/" + table,
+            headers=headers,
+            params=params or {},
+            json=data,
+            timeout=10,
+        )
+        return resp.status_code in (200, 204)
+    except Exception:
+        return False
+
+
 def register_device():
     """Register or update this device in Supabase."""
     return _supabase_upsert("devices", {
@@ -226,6 +250,52 @@ def register_device():
         "store_name": STORE_NAME,
         "store_city": STORE_CITY,
         "last_seen": datetime.now(timezone.utc).isoformat(),
+    })
+
+
+def report_device_status(app_version=None, git_sha=None):
+    """Update device heartbeat and version fields."""
+    data = {
+        "store_id": STORE_ID,
+        "store_name": STORE_NAME,
+        "store_city": STORE_CITY,
+        "update_channel": UPDATE_CHANNEL,
+        "last_seen": datetime.now(timezone.utc).isoformat(),
+    }
+    if app_version:
+        data["app_version"] = app_version
+    if git_sha:
+        data["git_sha"] = git_sha
+
+    if not _supabase_patch("devices", {"id": "eq." + DEVICE_ID}, data):
+        return _supabase_upsert("devices", {"id": DEVICE_ID, **data})
+    return True
+
+
+def get_ota_release(channel=None):
+    """Fetch the active OTA release for this device's channel."""
+    releases = _supabase_get("ota_releases", {
+        "active": "eq.true",
+        "channel": "eq." + (channel or UPDATE_CHANNEL),
+        "select": "version,git_ref,commit_sha,required,notes,created_at",
+        "order": "created_at.desc",
+        "limit": "1",
+    })
+    if not releases:
+        return None
+    return releases[0]
+
+
+def log_update_event(from_sha, to_sha, version, success, error_message=None):
+    """Report an OTA update attempt to Supabase."""
+    return _supabase_post("update_events", {
+        "device_id": DEVICE_ID,
+        "store_id": STORE_ID,
+        "from_sha": from_sha,
+        "to_sha": to_sha,
+        "version": version,
+        "success": success,
+        "error_message": error_message,
     })
 
 

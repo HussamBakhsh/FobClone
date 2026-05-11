@@ -13,12 +13,24 @@ import sys
 import shutil
 import threading
 import shlex
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 import hashlib
 from functools import wraps
-from licensing import check_license, log_event, sync_events, get_local_stats, report_integrity, DEVICE_ID, STORE_ID
+from licensing import (
+    UPDATE_CHANNEL,
+    check_license,
+    get_local_stats,
+    get_ota_release,
+    log_event,
+    log_update_event,
+    report_device_status,
+    report_integrity,
+    sync_events,
+    DEVICE_ID,
+    STORE_ID,
+)
 from config import API_TOKEN
 
 # ============================================================
@@ -35,6 +47,7 @@ SERVER_HOST = os.environ.get("FOBCLONE_HOST", "127.0.0.1")
 SERVER_PORT = int(os.environ.get("FOBCLONE_PORT", "5001"))
 WIFI_GRACE_SECONDS = int(os.environ.get("FOBCLONE_WIFI_GRACE_SECONDS", "600"))
 WIFI_GRACE_FILE = os.path.expanduser("~/.fobclone_wifi_until")
+UPDATE_REF_ALLOWLIST = re.compile(r"^(main|stable|release/[a-zA-Z0-9._/-]+|v[0-9][a-zA-Z0-9._-]*)$")
 
 # ============================================================
 # APP SETUP
@@ -65,7 +78,7 @@ def require_token(f):
 
 @app.before_request
 def check_api_token():
-    if request.path == "/" or request.path.startswith("/static"):
+    if request.path in ("/", "/runtime-config.js") or request.path.startswith("/static"):
         return None
     token = request.headers.get("X-API-Token") or request.args.get("token")
     if token != API_TOKEN:
@@ -594,6 +607,21 @@ def index():
     return send_from_directory("static", "index.html")
 
 
+@app.route("/runtime-config.js")
+def runtime_config():
+    """Expose local-only runtime config to the kiosk UI without committing secrets."""
+    payload = {
+        "apiToken": API_TOKEN,
+        "appVersion": APP_VERSION,
+        "storeId": STORE_ID,
+        "updateChannel": UPDATE_CHANNEL,
+    }
+    return Response(
+        "window.FOBCLONE_CONFIG = {};".format(json.dumps(payload)),
+        mimetype="application/javascript",
+    )
+
+
 @app.route("/api/status", methods=["GET"])
 def device_status():
     port = find_pm3_port()
@@ -1087,37 +1115,98 @@ def git_run(args):
         return str(e), 1
 
 
+def current_git_sha():
+    sha, rc = git_run(["rev-parse", "HEAD"])
+    if rc != 0 or not sha:
+        return None
+    return sha
+
+
+def valid_update_ref(ref):
+    return bool(ref and UPDATE_REF_ALLOWLIST.match(ref))
+
+
 @app.route("/api/update/check", methods=["GET"])
 def update_check():
     report_integrity(get_file_hashes())
+    local = current_git_sha()
+    report_device_status(APP_VERSION, local)
 
-    _, rc = git_run(["fetch", "origin", "main"])
+    release = get_ota_release(UPDATE_CHANNEL)
+    if not release:
+        return jsonify({
+            "available": False,
+            "current": (local or "unknown")[:7],
+            "channel": UPDATE_CHANNEL,
+        })
+
+    target_ref = release.get("git_ref") or "main"
+    if not valid_update_ref(target_ref):
+        return jsonify({"available": False, "error": "Invalid OTA release ref."}), 400
+
+    _, rc = git_run(["fetch", "origin", target_ref])
     if rc != 0:
         return jsonify({"available": False, "error": "Could not reach update server."})
 
-    local, _ = git_run(["rev-parse", "HEAD"])
-    remote, _ = git_run(["rev-parse", "origin/main"])
+    remote_ref = "origin/" + target_ref if target_ref in ("main", "stable") or target_ref.startswith("release/") else target_ref
+    remote, _ = git_run(["rev-parse", remote_ref])
+    target_sha = release.get("commit_sha") or remote
 
-    if not local or not remote:
+    if not local or not target_sha:
         return jsonify({"available": False, "error": "Could not determine version."})
 
-    if local != remote:
-        log, _ = git_run(["log", "--oneline", "HEAD..origin/main"])
+    if local != target_sha:
+        log, _ = git_run(["log", "--oneline", "{}..{}".format(local, target_sha)])
         return jsonify({
             "available": True,
             "current": local[:7],
-            "latest": remote[:7],
+            "latest": target_sha[:7],
+            "version": release.get("version"),
+            "required": release.get("required", False),
+            "channel": UPDATE_CHANNEL,
+            "notes": release.get("notes"),
             "changes": log,
         })
 
-    return jsonify({"available": False, "current": local[:7]})
+    return jsonify({
+        "available": False,
+        "current": local[:7],
+        "version": release.get("version"),
+        "channel": UPDATE_CHANNEL,
+    })
 
 
 @app.route("/api/update/apply", methods=["POST"])
 def update_apply():
-    output, rc = git_run(["pull", "origin", "main"])
+    before = current_git_sha()
+    release = get_ota_release(UPDATE_CHANNEL)
+    if not release:
+        return jsonify({"success": False, "error": "No active OTA release."}), 404
+
+    target_ref = release.get("git_ref") or "main"
+    if not valid_update_ref(target_ref):
+        return jsonify({"success": False, "error": "Invalid OTA release ref."}), 400
+
+    output, rc = git_run(["fetch", "origin", target_ref])
     if rc != 0:
-        return jsonify({"success": False, "error": "Update failed: " + output})
+        log_update_event(before, None, release.get("version"), False, output)
+        return jsonify({"success": False, "error": "Update fetch failed: " + output})
+
+    remote_ref = "origin/" + target_ref if target_ref in ("main", "stable") or target_ref.startswith("release/") else target_ref
+    target_sha = release.get("commit_sha")
+    if not target_sha:
+        target_sha, rc = git_run(["rev-parse", remote_ref])
+        if rc != 0 or not target_sha:
+            log_update_event(before, None, release.get("version"), False, "Could not resolve target ref.")
+            return jsonify({"success": False, "error": "Could not resolve target ref."})
+
+    output, rc = git_run(["reset", "--hard", target_sha])
+    if rc != 0:
+        log_update_event(before, target_sha, release.get("version"), False, output)
+        return jsonify({"success": False, "error": "Update apply failed: " + output})
+
+    log_update_event(before, target_sha, release.get("version"), True)
+    report_device_status(release.get("version") or APP_VERSION, target_sha)
 
     def restart():
         time.sleep(1)
@@ -1125,7 +1214,13 @@ def update_apply():
 
     threading.Thread(target=restart, daemon=True).start()
 
-    return jsonify({"success": True, "message": "Update applied. Restarting..."})
+    return jsonify({
+        "success": True,
+        "message": "Update applied. Restarting...",
+        "from": (before or "unknown")[:7],
+        "to": target_sha[:7],
+        "version": release.get("version"),
+    })
 
 
 # ============================================================
