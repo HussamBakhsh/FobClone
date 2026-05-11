@@ -12,6 +12,7 @@ import os
 import sys
 import shutil
 import threading
+import shlex
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
@@ -29,13 +30,25 @@ PM3_PORT = None
 COMMAND_TIMEOUT = 30
 SETTLE_DELAY = 1.5  # seconds to wait between PM3 commands for RF field settling
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+APP_VERSION = os.environ.get("FOBCLONE_VERSION", "1.1")
+SERVER_HOST = os.environ.get("FOBCLONE_HOST", "127.0.0.1")
+SERVER_PORT = int(os.environ.get("FOBCLONE_PORT", "5001"))
+WIFI_GRACE_SECONDS = int(os.environ.get("FOBCLONE_WIFI_GRACE_SECONDS", "600"))
+WIFI_GRACE_FILE = os.path.expanduser("~/.fobclone_wifi_until")
 
 # ============================================================
 # APP SETUP
 # ============================================================
 
 app = Flask(__name__, static_folder="static")
-CORS(app)
+CORS(app, resources={
+    r"/api/*": {
+        "origins": [
+            "http://localhost:{}".format(SERVER_PORT),
+            "http://127.0.0.1:{}".format(SERVER_PORT),
+        ]
+    }
+})
 
 PROTECTED_FILES = ["server.py", "licensing.py"]
 
@@ -92,20 +105,37 @@ def license_guard():
     return None
 
 
+def clean_metadata_value(value, default="kiosk", max_length=80):
+    if not value:
+        return default
+    cleaned = re.sub(r"[^a-zA-Z0-9_.:@ -]", "", str(value)).strip()
+    return (cleaned or default)[:max_length]
+
+
+def get_copy_metadata(body):
+    auth_value = body.get("authConfirmed")
+    auth_confirmed = auth_value is True or str(auth_value).lower() in ("1", "true", "yes")
+    return {
+        "operator_id": clean_metadata_value(
+            body.get("operatorId") or request.headers.get("X-Operator-ID")
+        ),
+        "auth_confirmed": auth_confirmed,
+        "app_version": APP_VERSION,
+    }
+
+
 IS_ANDROID = os.path.isdir("/data/data/com.termux")
 PM3_UDP_PORT = 4321
 
 def find_pm3_port():
     if PM3_PORT:
         return PM3_PORT
+    for pattern in ("/dev/tty.usbmodem*", "/dev/ttyACM*", "/dev/ttyUSB*"):
+        ports = glob.glob(pattern)
+        if ports:
+            return ports[0]
     if IS_ANDROID:
         return "udp:localhost:{}".format(PM3_UDP_PORT)
-    ports = glob.glob("/dev/tty.usbmodem*")
-    if ports:
-        return ports[0]
-    ports = glob.glob("/dev/ttyACM*")
-    if ports:
-        return ports[0]
     return None
 
 
@@ -115,6 +145,8 @@ def run_pm3_command(command, timeout=COMMAND_TIMEOUT):
         return {"success": False, "error": "Device not detected. Check USB connection."}
 
     full_cmd = [PM3_CLIENT_PATH, port, "-c", command]
+    if IS_ANDROID and port.startswith("/dev/") and os.path.exists("/debug_ramdisk/su"):
+        full_cmd = ["/debug_ramdisk/su", "-c", " ".join(shlex.quote(part) for part in full_cmd)]
 
     try:
         result = subprocess.run(
@@ -124,6 +156,17 @@ def run_pm3_command(command, timeout=COMMAND_TIMEOUT):
             timeout=timeout,
         )
         output = result.stdout + result.stderr
+        if result.returncode != 0:
+            error = "Proxmark3 command failed."
+            error_match = re.search(r"(?:ERROR|Error|error|fail|cannot communicate)[^\n]*", output)
+            if error_match:
+                error = error_match.group(0).strip()
+            return {
+                "success": False,
+                "error": error,
+                "output": output,
+                "returncode": result.returncode,
+            }
         return {"success": True, "output": output, "returncode": result.returncode}
     except subprocess.TimeoutExpired:
         return {"success": False, "error": "Command timed out."}
@@ -580,6 +623,53 @@ def device_status():
     })
 
 
+@app.route("/api/open-wifi", methods=["POST"])
+def open_wifi_settings():
+    """Open Android's Wi-Fi panel from the kiosk UI."""
+    if not IS_ANDROID:
+        return jsonify({"success": False, "error": "Wi-Fi settings are only available on Android."}), 400
+
+    try:
+        with open(WIFI_GRACE_FILE, "w") as f:
+            f.write(str(int(time.time()) + WIFI_GRACE_SECONDS))
+
+        kiosk_return_script = """
+(
+    /system/bin/am task lock stop >/dev/null 2>&1 || true
+    sleep 1
+    /system/bin/am start -a android.settings.panel.action.WIFI >/dev/null 2>&1 || \\
+        /system/bin/am start -a android.settings.WIFI_SETTINGS >/dev/null 2>&1
+
+    end=$(( $(date +%s) + {grace_seconds} ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 3
+        focus="$(dumpsys activity activities 2>/dev/null | grep -m 1 mCurrentFocus)"
+        if echo "$focus" | grep -q "com.android.chrome/org.chromium.chrome.browser.webapps.WebappActivity"; then
+            task_id="$(dumpsys activity recents 2>/dev/null | grep -m 1 "WebappActivity t" | sed -n "s/.* t\\([0-9][0-9]*\\).*/\\1/p")"
+            [ -n "$task_id" ] && /system/bin/am task lock "$task_id" >/dev/null 2>&1
+            exit 0
+        fi
+    done
+
+    /system/bin/input keyevent HOME >/dev/null 2>&1
+    sleep 1
+    /system/bin/input tap 84 224 >/dev/null 2>&1
+    sleep 3
+    task_id="$(dumpsys activity recents 2>/dev/null | grep -m 1 "WebappActivity t" | sed -n "s/.* t\\([0-9][0-9]*\\).*/\\1/p")"
+    [ -n "$task_id" ] && /system/bin/am task lock "$task_id" >/dev/null 2>&1
+) >/dev/null 2>&1 &
+""".format(grace_seconds=WIFI_GRACE_SECONDS)
+
+        subprocess.Popen(
+            ["/system/bin/sh", "-c", kiosk_return_script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return jsonify({"success": True, "mode": "wifi_panel", "graceSeconds": WIFI_GRACE_SECONDS})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @app.route("/api/read", methods=["POST"])
 def read_fob():
     # Brief delay to let RF field settle before reading
@@ -727,6 +817,13 @@ def clone_fob():
         }), 400
 
     clone_cmd = body.get("cloneCommand", "")
+    copy_metadata = get_copy_metadata(body)
+    if not copy_metadata["auth_confirmed"]:
+        return jsonify({
+            "success": False,
+            "error": "Customer authorization must be confirmed before writing.",
+            "step": "clone",
+        }), 400
 
     # ── MIFARE Classic clone path ──
     if clone_cmd == "__mifare_clone__":
@@ -749,14 +846,14 @@ def clone_fob():
 
         restore_result = mifare_restore(uid, dump_path)
         if not restore_result["success"]:
-            log_event("mifare_classic", "MIFARE Classic", False, restore_result["error"])
+            log_event("mifare_classic", "MIFARE Classic", False, restore_result["error"], **copy_metadata)
             return jsonify({
                 "success": False,
                 "error": restore_result["error"],
                 "step": "clone",
             })
 
-        log_event("mifare_classic", "MIFARE Classic", True)
+        log_event("mifare_classic", "MIFARE Classic", True, **copy_metadata)
         return jsonify({
             "success": True,
             "verified": False,
@@ -818,7 +915,7 @@ def clone_fob():
 
             tag_type = body.get("fob", {}).get("type", "lf")
             tag_name = body.get("fob", {}).get("name", "LF Tag")
-            log_event(tag_type, tag_name, True)
+            log_event(tag_type, tag_name, True, **copy_metadata)
 
             return jsonify({
                 "success": True,
@@ -831,7 +928,7 @@ def clone_fob():
 
     tag_type = body.get("fob", {}).get("type", "lf")
     tag_name = body.get("fob", {}).get("name", "LF Tag")
-    log_event(tag_type, tag_name, False, last_error)
+    log_event(tag_type, tag_name, False, last_error, **copy_metadata)
 
     return jsonify({
         "success": False,
@@ -1050,11 +1147,12 @@ if __name__ == "__main__":
     print("  Dump directory: " + DUMP_DIR)
     print("  Device ID: " + DEVICE_ID)
     print("  Store ID: " + STORE_ID)
+    print("  App version: " + APP_VERSION)
 
     lic = check_license()
     print("  License: " + ("ACTIVE" if lic["licensed"] else "BLOCKED") + " - " + lic["reason"])
 
-    print("  Starting server at http://localhost:5001")
+    print("  Starting server at http://{}:{}".format(SERVER_HOST, SERVER_PORT))
     print("=" * 55 + "\n")
 
-    app.run(host="0.0.0.0", port=5001, debug=False)
+    app.run(host=SERVER_HOST, port=SERVER_PORT, debug=False)

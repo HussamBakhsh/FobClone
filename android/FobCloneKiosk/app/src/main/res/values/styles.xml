@@ -1,0 +1,11 @@
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">#1A1A1A</item>
+    </style>
+    <string name="app_name">FobClone</string>
+    <string name="device_admin_description">Locks this tablet to the FobClone kiosk.</string>
+</resources>

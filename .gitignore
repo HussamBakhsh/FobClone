@@ -5,3 +5,10 @@ config.py
 *.db
 proxmark3
 .DS_Store
+*.png
+*.apk
+*.idsig
+android/FobCloneKiosk/build/
+android/FobCloneKiosk/debug.keystore
+android/FobCloneKiosk/magisk.db.check
+android/FobCloneKiosk/magisk.db.work
