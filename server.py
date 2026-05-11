@@ -663,6 +663,11 @@ def open_wifi_settings():
 
         kiosk_return_script = """
 (
+    lock_kiosk() {{
+        task_id="$(dumpsys activity recents 2>/dev/null | grep -m 1 'com.fobclone.kiosk' | sed -n 's/.*#\\([0-9][0-9]*\\).*/\\1/p')"
+        [ -n "$task_id" ] && /system/bin/am task lock "$task_id" >/dev/null 2>&1
+    }}
+
     /system/bin/am task lock stop >/dev/null 2>&1 || true
     sleep 1
     /system/bin/am start -a android.settings.panel.action.WIFI >/dev/null 2>&1 || \\
@@ -670,21 +675,17 @@ def open_wifi_settings():
 
     end=$(( $(date +%s) + {grace_seconds} ))
     while [ "$(date +%s)" -lt "$end" ]; do
-        sleep 3
+        sleep 2
         focus="$(dumpsys activity activities 2>/dev/null | grep -m 1 mCurrentFocus)"
-        if echo "$focus" | grep -q "com.android.chrome/org.chromium.chrome.browser.webapps.WebappActivity"; then
-            task_id="$(dumpsys activity recents 2>/dev/null | grep -m 1 "WebappActivity t" | sed -n "s/.* t\\([0-9][0-9]*\\).*/\\1/p")"
-            [ -n "$task_id" ] && /system/bin/am task lock "$task_id" >/dev/null 2>&1
+        if echo "$focus" | grep -q 'com.fobclone.kiosk/com.fobclone.kiosk.MainActivity'; then
+            lock_kiosk
             exit 0
         fi
     done
 
-    /system/bin/input keyevent HOME >/dev/null 2>&1
-    sleep 1
-    /system/bin/input tap 84 224 >/dev/null 2>&1
-    sleep 3
-    task_id="$(dumpsys activity recents 2>/dev/null | grep -m 1 "WebappActivity t" | sed -n "s/.* t\\([0-9][0-9]*\\).*/\\1/p")"
-    [ -n "$task_id" ] && /system/bin/am task lock "$task_id" >/dev/null 2>&1
+    /system/bin/am start -n com.fobclone.kiosk/.MainActivity >/dev/null 2>&1
+    sleep 2
+    lock_kiosk
 ) >/dev/null 2>&1 &
 """.format(grace_seconds=WIFI_GRACE_SECONDS)
 

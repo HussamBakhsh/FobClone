@@ -78,7 +78,9 @@
   .btn-row .big-btn { flex: 1; font-size: 15px; padding: 16px; }
   .footer { padding: 16px 24px; text-align: center; font-size: 11px; color: var(--text-secondary); font-family: 'DM Mono', monospace; border-top: 1px solid var(--border); background: var(--card); }
   .header-right { display: flex; align-items: center; gap: 8px; }
-  .icon-btn { width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 50%; background: var(--card); display: flex; align-items: center; justify-content: center; padding: 0; }
+  .icon-btn { width: 44px; height: 44px; border: 1px solid var(--border); border-radius: 50%; background: var(--card); display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; touch-action: manipulation; transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease; }
+  .icon-btn:active { background: #F0F0EE; }
+  .icon-btn:disabled { opacity: 0.55; cursor: wait; }
   @keyframes drawCheck { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
   .anim-check { stroke-dasharray: 24; stroke-dashoffset: 24; animation: drawCheck 0.4s ease 0.2s forwards; }
 </style>
@@ -685,7 +687,33 @@ function checkConnection() {
 }
 
 function openWifiSettings() {
-  apiFetch(API + "/open-wifi", { method: "POST" }).catch(function() {});
+  if (wifiOpening) return;
+
+  wifiOpening = true;
+  setWifiButtonBusy(true);
+
+  function tryOpenWifi() {
+    return apiFetch(API + "/open-wifi", { method: "POST" })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (!d.success) throw new Error(d.error || "Wi-Fi settings failed");
+        return d;
+      });
+  }
+
+  tryOpenWifi()
+    .catch(function() {
+      return new Promise(function(resolve) {
+        setTimeout(resolve, 250);
+      }).then(tryOpenWifi);
+    })
+    .catch(function() {})
+    .finally(function() {
+      setTimeout(function() {
+        wifiOpening = false;
+        setWifiButtonBusy(false);
+      }, 1500);
+    });
 }
 
 function refreshScreen() {
@@ -701,6 +729,13 @@ function refreshScreen() {
 // ── OTA UPDATE (silent) ──
 
 var wasOnline = false;
+var wifiOpening = false;
+
+function setWifiButtonBusy(busy) {
+  var btn = document.getElementById("wifi-button");
+  if (!btn) return;
+  btn.disabled = !!busy;
+}
 
 function checkAndApplyUpdate() {
   apiFetch(API + "/update/check")
