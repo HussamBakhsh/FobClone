@@ -63,34 +63,58 @@ def _get_db():
     conn.execute("""
         CREATE TABLE IF NOT EXISTS copy_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT,
             device_id TEXT NOT NULL,
             store_id TEXT NOT NULL,
             tag_type TEXT,
             tag_name TEXT,
             success INTEGER NOT NULL,
             error_message TEXT,
+            operator_id TEXT,
+            auth_confirmed INTEGER DEFAULT 0,
+            app_version TEXT DEFAULT 'unknown',
             timestamp TEXT NOT NULL,
             synced INTEGER DEFAULT 0
         )
     """)
+    _ensure_copy_event_columns(conn)
     conn.commit()
     return conn
 
 
-def log_event(tag_type, tag_name, success, error_message=None):
+def _ensure_copy_event_columns(conn):
+    cursor = conn.execute("PRAGMA table_info(copy_events)")
+    columns = {row[1] for row in cursor.fetchall()}
+    migrations = {
+        "event_id": "ALTER TABLE copy_events ADD COLUMN event_id TEXT",
+        "operator_id": "ALTER TABLE copy_events ADD COLUMN operator_id TEXT",
+        "auth_confirmed": "ALTER TABLE copy_events ADD COLUMN auth_confirmed INTEGER DEFAULT 0",
+        "app_version": "ALTER TABLE copy_events ADD COLUMN app_version TEXT DEFAULT 'unknown'",
+    }
+    for column, statement in migrations.items():
+        if column not in columns:
+            conn.execute(statement)
+
+
+def log_event(tag_type, tag_name, success, error_message=None, operator_id=None, auth_confirmed=False, app_version="unknown"):
     """Log a copy attempt locally."""
     conn = _get_db()
     conn.execute(
         """INSERT INTO copy_events
-           (device_id, store_id, tag_type, tag_name, success, error_message, timestamp)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+           (event_id, device_id, store_id, tag_type, tag_name, success, error_message,
+            operator_id, auth_confirmed, app_version, timestamp)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
+            str(uuid.uuid4()),
             DEVICE_ID,
             STORE_ID,
             tag_type or "unknown",
             tag_name or "Unknown",
             1 if success else 0,
             error_message,
+            operator_id or "kiosk",
+            1 if auth_confirmed else 0,
+            app_version or "unknown",
             datetime.now(timezone.utc).isoformat(),
         ),
     )
@@ -212,7 +236,8 @@ def sync_events():
 
     conn = _get_db()
     cursor = conn.execute(
-        "SELECT id, device_id, store_id, tag_type, tag_name, success, error_message, timestamp "
+        "SELECT id, event_id, device_id, store_id, tag_type, tag_name, success, error_message, "
+        "operator_id, auth_confirmed, app_version, timestamp "
         "FROM copy_events WHERE synced = 0 ORDER BY id LIMIT 50"
     )
     rows = cursor.fetchall()
@@ -224,13 +249,17 @@ def sync_events():
     synced_ids = []
     for row in rows:
         event = {
-            "device_id": row[1],
-            "store_id": row[2],
-            "tag_type": row[3],
-            "tag_name": row[4],
-            "success": row[5] == 1,
-            "error_message": row[6],
-            "created_at": row[7],
+            "event_id": row[1] or str(uuid.uuid4()),
+            "device_id": row[2],
+            "store_id": row[3],
+            "tag_type": row[4],
+            "tag_name": row[5],
+            "success": row[6] == 1,
+            "error_message": row[7],
+            "operator_id": row[8] or "kiosk",
+            "auth_confirmed": row[9] == 1,
+            "app_version": row[10] or "unknown",
+            "created_at": row[11],
         }
         if _supabase_post("copy_events", event):
             synced_ids.append(row[0])

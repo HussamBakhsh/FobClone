@@ -78,6 +78,7 @@
   .btn-row .big-btn { flex: 1; font-size: 15px; padding: 16px; }
   .footer { padding: 16px 24px; text-align: center; font-size: 11px; color: var(--text-secondary); font-family: 'DM Mono', monospace; border-top: 1px solid var(--border); background: var(--card); }
   .header-right { display: flex; align-items: center; gap: 8px; }
+  .icon-btn { width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 50%; background: var(--card); display: flex; align-items: center; justify-content: center; padding: 0; }
   @keyframes drawCheck { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
   .anim-check { stroke-dasharray: 24; stroke-dashoffset: 24; animation: drawCheck 0.4s ease 0.2s forwards; }
 </style>
@@ -89,7 +90,7 @@
     FobClone
   </div>
   <div class="header-right">
-    <svg id="wifi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+    <button id="wifi-button" class="icon-btn" onclick="openWifiSettings()" aria-label="Wi-Fi settings"><svg id="wifi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg></button>
     <div id="conn" class="conn-badge offline"><div class="conn-dot"></div><span id="conn-text">Offline</span></div>
   </div>
 </div>
@@ -107,12 +108,15 @@
 <div class="footer">FobClone v1.1</div>
 <script>
 var API = window.location.origin + "/api";
-var API_TOKEN = "fbc_a7x9Km4Qp2Wd8rLn";
+var API_TOKEN = "change-me-to-a-long-random-token";
+var APP_VERSION = "1.1";
+var OPERATOR_ID = localStorage.getItem("fobclone_operator_id") || "kiosk";
 var connected = false;
 var fobData = null;
 var savedCode = null;
 var currentScreen = "start";
 var mfDumped = false;
+var copyAuthorized = false;
 
 var MAX_RETRIES = 5;
 var RETRY_DELAY = 2000;
@@ -151,12 +155,12 @@ function renderButtons(btns) {
   if (!btns || btns.length === 0) { a.innerHTML = ""; return; }
   if (btns.length === 1) {
     var b = btns[0];
-    a.innerHTML = '<button class="big-btn ' + b.cls + '" onclick="' + b.action + '" ' + (b.disabled ? "disabled" : "") + '>' + b.label + '</button>';
+    a.innerHTML = '<button ' + (b.id ? 'id="' + b.id + '" ' : '') + 'class="big-btn ' + b.cls + '" onclick="' + b.action + '" ' + (b.disabled ? "disabled" : "") + '>' + b.label + '</button>';
   } else {
     var h = '<div class="btn-row">';
     for (var i = 0; i < btns.length; i++) {
       var b = btns[i];
-      h += '<button class="big-btn ' + b.cls + '" onclick="' + b.action + '" ' + (b.disabled ? "disabled" : "") + '>' + b.label + '</button>';
+      h += '<button ' + (b.id ? 'id="' + b.id + '" ' : '') + 'class="big-btn ' + b.cls + '" onclick="' + b.action + '" ' + (b.disabled ? "disabled" : "") + '>' + b.label + '</button>';
     }
     h += '</div>';
     a.innerHTML = h;
@@ -209,6 +213,7 @@ function showStart() {
   fobData = null;
   savedCode = null;
   mfDumped = false;
+  copyAuthorized = false;
   setSteps(["active", "pending", "pending", "pending", "pending"]);
   renderCard(
     '<div class="center-icon neutral">' + icon("fob", "#1A1A1A") + '</div>' +
@@ -346,6 +351,7 @@ function showDumpFail(msg) {
 
 function showPlaceBlank() {
   currentScreen = "placeBlank";
+  copyAuthorized = false;
   setSteps(["done", "done", "active", "pending", "pending"]);
 
   var blankHint = "";
@@ -360,7 +366,7 @@ function showPlaceBlank() {
     fobSummaryHTML() + blankHint
   );
   renderButtons([
-    { label: "Write to Fob", cls: "success", action: "doClone()", disabled: !connected },
+    { label: "Confirm & Write", cls: "success", action: "doClone()", disabled: !connected },
     { label: "Cancel", cls: "outline", action: "showStart()" }
   ]);
 }
@@ -528,6 +534,7 @@ function doMifareDump(attempt) {
 
 function doClone(attempt) {
   if (!fobData || !fobData.cloneCommand) return;
+  copyAuthorized = true;
   if (!attempt) attempt = 1;
 
   // First attempt: do a safety check to see if original is still on reader
@@ -559,10 +566,13 @@ function doClone(attempt) {
 function doCloneWrite(attempt) {
   showWriting();
 
-  var body = { cloneCommand: fobData.cloneCommand };
-  if (fobData.type === "mifare_classic") {
-    body.fob = fobData;
-  }
+  var body = {
+    cloneCommand: fobData.cloneCommand,
+    fob: fobData,
+    authConfirmed: copyAuthorized,
+    operatorId: OPERATOR_ID,
+    appVersion: APP_VERSION
+  };
 
   sleep(1500)
     .then(function() {
@@ -670,6 +680,10 @@ function checkConnection() {
       document.getElementById("conn-text").textContent = "Offline";
       if (w !== connected) refreshScreen();
     });
+}
+
+function openWifiSettings() {
+  apiFetch(API + "/open-wifi", { method: "POST" }).catch(function() {});
 }
 
 function refreshScreen() {
