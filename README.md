@@ -24,6 +24,7 @@ API_TOKEN = "long-random-token"
 SUPABASE_URL = "https://your-project.supabase.co"
 SUPABASE_KEY = "your-supabase-publishable-or-anon-key"
 STORE_ID = "store_001"
+UPDATE_CHANNEL = "stable"
 ```
 
 Run locally:
@@ -41,6 +42,34 @@ Run `supabase_setup.sql` in the Supabase SQL Editor for a new project.
 For an existing project, run `migrate_rls.sql` and `migrate_mvp_telemetry.sql`.
 
 The tablet sends `x-device-id` on Supabase requests. Devices are licensed through the `devices.active` flag, and copy attempts are inserted into `copy_events`.
+
+### Fleet OTA Updates
+
+Devices check the active row in `ota_releases` for their `UPDATE_CHANNEL`. To roll out an update to all stable devices after merging code to GitHub, deactivate the old stable release and insert a new one:
+
+```sql
+update public.ota_releases
+set active = false
+where channel = 'stable';
+
+insert into public.ota_releases (
+    channel,
+    version,
+    git_ref,
+    active,
+    required,
+    notes
+) values (
+    'stable',
+    '1.2.0',
+    'main',
+    true,
+    false,
+    'UI fixes and kiosk improvements'
+);
+```
+
+Tablets fetch the target ref, reset to that commit, restart the local server, and write an `update_events` row with success or failure.
 
 ## Android Kiosk
 
